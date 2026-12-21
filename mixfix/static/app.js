@@ -35,8 +35,10 @@ async function initSystem() {
     const apolloText = data.apollo_installed ? " + Apollo GAN" : "";
     $("sepBadge").textContent = `AI GPU: 2-Pass BS-RoFormer + De-Reverb${apolloText}`;
     $("sepBadge").classList.add("ok");
+    if ($("fallbackWarn")) $("fallbackWarn").classList.add("hidden");
   } else {
-    $("sepBadge").textContent = "Separator: Fast DSP Fallback (install audio-separator for GPU AI)";
+    $("sepBadge").textContent = "Basic CPU Mode (AI Separator not installed)";
+    if ($("fallbackWarn")) $("fallbackWarn").classList.remove("hidden");
   }
 }
 

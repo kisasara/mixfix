@@ -211,9 +211,9 @@ def _dynamic_de_harsh(
     strength: float,
     low_hz: float = 3500.0,
     high_hz: float = 8200.0,
-    max_cut_db: float = 6.0,
+    max_cut_db: float = 3.2,
 ) -> np.ndarray:
-    """Dynamic de-harshing / de-essing: attenuates piercing upper-mid spikes without dulling quiet parts."""
+    """Gentle dynamic de-harshing / de-essing: takes the edge off piercing spikes while keeping instruments vivid."""
     if strength <= 0.05:
         return audio
     full_rms = float(np.sqrt(np.mean(audio**2) + EPS))
@@ -232,21 +232,19 @@ def _dynamic_de_harsh(
 
     band_mono = 0.5 * (harsh_band[:, 0] + harsh_band[:, 1])
     full_mono = 0.5 * (audio[:, 0] + audio[:, 1])
-    band_env = _envelope_follower(band_mono, sr, attack_ms=4.0, release_ms=45.0)
-    full_env = _envelope_follower(full_mono, sr, attack_ms=12.0, release_ms=80.0)
+    band_env = _envelope_follower(band_mono, sr, attack_ms=6.0, release_ms=65.0)
+    full_env = _envelope_follower(full_mono, sr, attack_ms=15.0, release_ms=90.0)
 
-    # Trigger gain reduction whenever harsh band exceeds ~22% of full-band envelope
     ratio = band_env / (full_env + 1e-5)
-    excess = np.clip((ratio - 0.20) / 0.45, 0.0, 1.0)
+    excess = np.clip((ratio - 0.24) / 0.45, 0.0, 1.0)
 
-    # Combine a gentle static tame + dynamic spike suppression
-    cut_db = -(1.5 * strength + (max_cut_db - 1.5) * strength * excess)
+    cut_db = -(0.6 * strength + (max_cut_db - 0.6) * strength * excess)
     gain = (10.0 ** (cut_db / 20.0)).astype(np.float32)[:, None]
     return (rest + harsh_band * gain).astype(np.float32)
 
 
 def _de_blur_sustain(audio: np.ndarray, sr: int, strength: float) -> np.ndarray:
-    """Un-blur dense, reverberant or smeared tracks by emphasizing note attacks and gently tightening sustain wash."""
+    """Subtle transient/sustain polish that tightens reverb wash without choppy pumping."""
     if strength <= 0.05:
         return audio
     rms = float(np.sqrt(np.mean(audio**2) + EPS))
@@ -254,15 +252,14 @@ def _de_blur_sustain(audio: np.ndarray, sr: int, strength: float) -> np.ndarray:
         return audio
 
     mono = 0.5 * (audio[:, 0] + audio[:, 1])
-    fast_env = _envelope_follower(mono, sr, attack_ms=4.0, release_ms=25.0)
-    slow_env = _envelope_follower(mono, sr, attack_ms=35.0, release_ms=180.0)
+    fast_env = _envelope_follower(mono, sr, attack_ms=6.0, release_ms=35.0)
+    slow_env = _envelope_follower(mono, sr, attack_ms=40.0, release_ms=220.0)
 
-    # Where fast > slow -> note onset/attack (lift slightly)
-    # Where slow > fast -> smeared tail/wash/reverb (gently duck to create space between instruments)
     attack_ratio = np.clip((fast_env - slow_env) / (slow_env + 1e-4), 0.0, 1.0)
     sustain_ratio = np.clip((slow_env - fast_env) / (slow_env + 1e-4), 0.0, 1.0)
 
-    gain_db = (1.6 * strength * attack_ratio) - (3.2 * strength * sustain_ratio)
+    # Gentle, musical bounds (+1.0 dB attack crispness, -1.2 dB sustain tighten)
+    gain_db = (1.0 * strength * attack_ratio) - (1.2 * strength * sustain_ratio)
     gain = (10.0 ** (gain_db / 20.0)).astype(np.float32)[:, None]
     return (audio * gain).astype(np.float32)
 
@@ -305,15 +302,15 @@ def _widen_stereo_mid_side(
         delay_samples = max(1, int(sr * 0.008))
         delayed = np.zeros_like(mid)
         delayed[delay_samples:] = mid[:-delay_samples]
-        synthetic_side = 0.35 * width_amount * (mid - delayed)
+        synthetic_side = 0.30 * width_amount * (mid - delayed)
         side = side + synthetic_side
 
-    target_side_gain = 1.0 + 1.15 * width_amount
+    target_side_gain = 1.0 + 0.75 * width_amount
     if current_ratio > 0.08:
-        max_safe_gain = min(target_side_gain, 0.85 / current_ratio)
+        max_safe_gain = min(target_side_gain, 0.80 / current_ratio)
         side_gain = max(1.0, max_safe_gain)
     else:
-        side_gain = 1.0 + 0.6 * width_amount
+        side_gain = 1.0 + 0.5 * width_amount
 
     new_side = side * side_gain
     out_l = mid + new_side
@@ -332,18 +329,17 @@ def _enhance_drum_punch(drums: np.ndarray, sr: int, punch: float, de_harsh: floa
     if rms < 1e-5:
         return drums
 
-    # Reduce upper-mid snap boost when de_harsh is high (prevents harsh anime cymbals)
-    snap_boost = 2.0 * punch * max(0.0, 1.0 - de_harsh * 1.1)
+    snap_boost = 1.5 * punch * max(0.0, 1.0 - de_harsh * 1.1)
 
     main_board = pb.Pedalboard(
         [
-            pb.HighpassFilter(cutoff_frequency_hz=32.0),
-            pb.PeakFilter(cutoff_frequency_hz=78.0, gain_db=2.2 * punch, q=1.1),
-            pb.PeakFilter(cutoff_frequency_hz=320.0, gain_db=-2.8 * punch, q=1.0),
+            pb.HighpassFilter(cutoff_frequency_hz=30.0),
+            pb.PeakFilter(cutoff_frequency_hz=72.0, gain_db=1.8 * punch, q=1.0),
+            pb.PeakFilter(cutoff_frequency_hz=300.0, gain_db=-1.6 * punch, q=0.9),
             pb.PeakFilter(cutoff_frequency_hz=3600.0, gain_db=snap_boost, q=1.2),
             pb.Compressor(
                 threshold_db=-16.0,
-                ratio=2.5 + 1.5 * punch,
+                ratio=2.2 + 1.0 * punch,
                 attack_ms=28.0,
                 release_ms=70.0,
             ),
@@ -354,39 +350,40 @@ def _enhance_drum_punch(drums: np.ndarray, sr: int, punch: float, de_harsh: floa
     smash_board = pb.Pedalboard(
         [
             pb.Compressor(
-                threshold_db=-26.0,
-                ratio=8.0,
-                attack_ms=8.0,
-                release_ms=90.0,
+                threshold_db=-24.0,
+                ratio=6.0,
+                attack_ms=10.0,
+                release_ms=85.0,
             ),
-            pb.Gain(gain_db=4.0),
+            pb.Gain(gain_db=3.0),
         ]
     )
     smashed = _run_pedalboard(smash_board, drums, sr)
-    blend = 0.25 * punch
+    blend = 0.20 * punch
 
     mono = 0.5 * (main_drums[:, 0] + main_drums[:, 1])
-    fast_env = _envelope_follower(mono, sr, attack_ms=3.0, release_ms=25.0)
+    fast_env = _envelope_follower(mono, sr, attack_ms=4.0, release_ms=28.0)
     slow_env = _envelope_follower(mono, sr, attack_ms=25.0, release_ms=140.0)
-    transient_mask = np.clip((fast_env - slow_env) / (slow_env + 1e-4), 0.0, 1.5)
-    transient_gain = (1.0 + 0.35 * punch * transient_mask)[:, None].astype(np.float32)
+    transient_mask = np.clip((fast_env - slow_env) / (slow_env + 1e-4), 0.0, 1.2)
+    transient_gain = (1.0 + 0.25 * punch * transient_mask)[:, None].astype(np.float32)
 
     out = (main_drums * (1.0 - blend) + smashed * blend) * transient_gain
     if de_harsh > 0.2:
-        out = _dynamic_de_harsh(out, sr, de_harsh * 0.85, low_hz=4500.0, high_hz=10000.0, max_cut_db=5.5)
+        out = _dynamic_de_harsh(out, sr, de_harsh * 0.75, low_hz=4800.0, high_hz=10000.0, max_cut_db=3.0)
     return out.astype(np.float32)
 
 
-def _adaptive_mud_cut_db(audio: np.ndarray, sr: int, strength: float, ref_ratio_db: float = -7.5) -> float:
-    """Compute how many dB to cut in 200-500 Hz based on actual spectral mud buildup."""
+def _adaptive_mud_cut_db(audio: np.ndarray, sr: int, strength: float, ref_ratio_db: float = -7.0) -> float:
+    """Compute a musical cut in 200-500 Hz only when spectral mud is genuinely excessive."""
     full_rms = float(np.sqrt(np.mean(audio**2) + EPS))
     if full_rms < 1e-5:
         return 0.0
     mud_rms = _band_rms(audio, sr, 200.0, 500.0)
     mud_ratio_db = _lin_to_db(mud_rms / full_rms)
     excess = max(0.0, mud_ratio_db - ref_ratio_db)
-    cut = (1.2 + excess * 0.9) * strength
-    return float(np.clip(cut, 0.0, 6.5))
+    # Musical studio cap: -3.2 dB max so instruments stay rich & full, never hollow
+    cut = (0.6 + excess * 0.55) * strength
+    return float(np.clip(cut, 0.0, 3.2))
 
 
 def auto_mix_stems(
@@ -394,7 +391,7 @@ def auto_mix_stems(
     sr: int,
     config: MixConfig,
 ) -> Tuple[np.ndarray, Dict[str, np.ndarray], List[str]]:
-    """Run the complete 4-stem auto-mix & mastering pipeline."""
+    """Run the complete 4-stem auto-mix & mastering pipeline with musical, studio-grade tolerances."""
     cfg = resolve_config(config)
     actions: List[str] = []
 
@@ -404,116 +401,110 @@ def auto_mix_stems(
     other = _ensure_stereo(stems["other"])
 
     # ------------------------------------------------------------------
-    # 1. MUD CLEANUP (200-500 Hz), WARM SUB-BASS & HIGH-PASSING PER STEM
+    # 1. INSTRUMENT & BASS POLISH (Clean mud, keep body & musical air)
     # ------------------------------------------------------------------
-    other_mud_cut = _adaptive_mud_cut_db(other, sr, cfg.mud_cleanup, ref_ratio_db=-8.0)
-    bass_mud_cut = _adaptive_mud_cut_db(bass, sr, cfg.mud_cleanup, ref_ratio_db=-6.5)
-    vox_mud_cut = _adaptive_mud_cut_db(vocals, sr, cfg.mud_cleanup * 0.7, ref_ratio_db=-7.5)
+    other_mud_cut = _adaptive_mud_cut_db(other, sr, cfg.mud_cleanup, ref_ratio_db=-7.5)
+    bass_mud_cut = _adaptive_mud_cut_db(bass, sr, cfg.mud_cleanup, ref_ratio_db=-6.0)
+    vox_mud_cut = _adaptive_mud_cut_db(vocals, sr, cfg.mud_cleanup * 0.6, ref_ratio_db=-7.0)
 
-    # Only add air/high-shelf on `other` when NOT de-harshing; otherwise smoothly tame top fizz
-    other_air_db = 1.2 * cfg.mud_cleanup * (1.0 - cfg.de_harsh) - 1.8 * cfg.de_harsh
+    # Give instruments clean stereo presence/air (+1.4 dB @ 11 kHz) unless heavy de-harshing
+    other_air_db = 1.4 * (1.0 - 0.8 * cfg.de_harsh) - 0.8 * cfg.de_harsh
     other_board = pb.Pedalboard(
         [
-            pb.HighpassFilter(cutoff_frequency_hz=115.0),
-            pb.PeakFilter(cutoff_frequency_hz=320.0, gain_db=-other_mud_cut, q=0.85),
-            pb.HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=other_air_db),
+            pb.HighpassFilter(cutoff_frequency_hz=85.0),
+            pb.PeakFilter(cutoff_frequency_hz=310.0, gain_db=-other_mud_cut, q=0.75),
+            pb.HighShelfFilter(cutoff_frequency_hz=11000.0, gain_db=other_air_db),
+            pb.Compressor(threshold_db=-18.0, ratio=1.8, attack_ms=20.0, release_ms=110.0),
         ]
     )
     other = _run_pedalboard(other_board, other, sr)
 
-    # Warm sub-bass lift when de-harshing bright/thin mixes (e.g. anime J-Rock)
-    sub_warmth_db = 2.0 * cfg.de_harsh
+    sub_warmth_db = 1.6 * max(0.3, cfg.de_harsh)
     bass_board = pb.Pedalboard(
         [
-            pb.HighpassFilter(cutoff_frequency_hz=30.0),
-            pb.PeakFilter(cutoff_frequency_hz=68.0, gain_db=sub_warmth_db, q=0.9),
-            pb.PeakFilter(cutoff_frequency_hz=300.0, gain_db=-bass_mud_cut, q=1.0),
-            pb.Compressor(threshold_db=-18.0, ratio=3.0, attack_ms=15.0, release_ms=100.0),
+            pb.HighpassFilter(cutoff_frequency_hz=28.0),
+            pb.PeakFilter(cutoff_frequency_hz=65.0, gain_db=sub_warmth_db, q=0.9),
+            pb.PeakFilter(cutoff_frequency_hz=290.0, gain_db=-bass_mud_cut, q=0.9),
+            pb.Compressor(threshold_db=-18.0, ratio=2.6, attack_ms=18.0, release_ms=100.0),
         ]
     )
     bass = _run_pedalboard(bass_board, bass, sr)
     if cfg.mud_cleanup > 0.1:
-        bass = _mono_below_freq(bass, sr, cutoff_hz=100.0)
-        actions.append(
-            f"Mud cleanup: cut -{other_mud_cut:.1f} dB (other) / -{bass_mud_cut:.1f} dB (bass) in 200-500 Hz & mono-summed sub-bass"
-        )
+        bass = _mono_below_freq(bass, sr, cutoff_hz=90.0)
+        actions.append("Cleaned low-mid mud and tightened bass center")
 
     # ------------------------------------------------------------------
-    # 2. DE-HARSH (3.5-8 kHz FIZZ CUT) & DE-BLUR (SUSTAIN TIGHTENING)
+    # 2. DE-HARSH (3.5-8 kHz FIZZ TAME) & DE-BLUR (GENTLE SEPARATION)
     # ------------------------------------------------------------------
     if cfg.de_harsh > 0.15:
-        other = _dynamic_de_harsh(other, sr, cfg.de_harsh, low_hz=3200.0, high_hz=8200.0, max_cut_db=6.5)
-        actions.append(
-            f"De-harsh & warmth: tamed 3.2-8.2 kHz guitar/synth fizz ({int(cfg.de_harsh*100)}%) & added +{sub_warmth_db:.1f} dB sub warmth"
-        )
+        other = _dynamic_de_harsh(other, sr, cfg.de_harsh, low_hz=3400.0, high_hz=8200.0, max_cut_db=3.2)
+        actions.append("Tamed harsh upper-mid fizz and added low-end warmth")
 
     if cfg.de_blur > 0.15:
         other = _de_blur_sustain(other, sr, cfg.de_blur)
-        drums = _de_blur_sustain(drums, sr, cfg.de_blur * 0.65)
-        actions.append(
-            f"De-blur: tightened sustain/reverb wash on instruments & drums ({int(cfg.de_blur*100)}%) for cleaner separation"
-        )
+        drums = _de_blur_sustain(drums, sr, cfg.de_blur * 0.5)
+        actions.append("Tightened smeared instrument wash for clearer separation")
 
     # ------------------------------------------------------------------
     # 3. DRUM PUNCH (Transient + Parallel Compression)
     # ------------------------------------------------------------------
     drums = _enhance_drum_punch(drums, sr, cfg.drum_punch, de_harsh=cfg.de_harsh)
     if cfg.drum_punch > 0.1:
-        actions.append(f"Drum punch: applied parallel compression + transient shaping ({int(cfg.drum_punch*100)}%)")
+        actions.append("Enhanced drum punch and kick/snare impact")
 
     # ------------------------------------------------------------------
-    # 4. VOCAL CLARITY, DE-ESSING, BALANCE & DYNAMIC SIDECHAIN DUCKING
+    # 4. VOCAL CLARITY, DE-ESSING, NATURAL BALANCE & SUBTLE DUCKING
     # ------------------------------------------------------------------
-    # When de_harsh is high (e.g. bright anime vocals), keep presence smooth & avoid shrill 10 kHz boost
-    vox_pres_db = 2.6 * cfg.vocal_clarity * (1.0 - 0.55 * cfg.de_harsh)
-    vox_air_db = 1.6 * cfg.vocal_clarity * (1.0 - cfg.de_harsh)
-    vox_body_db = 1.2 * cfg.de_harsh
+    vox_pres_db = 1.8 * cfg.vocal_clarity * (1.0 - 0.5 * cfg.de_harsh)
+    vox_air_db = 1.2 * cfg.vocal_clarity * (1.0 - 0.85 * cfg.de_harsh)
+    vox_body_db = 0.9 * cfg.de_harsh
 
     vox_board = pb.Pedalboard(
         [
-            pb.HighpassFilter(cutoff_frequency_hz=90.0),
-            pb.PeakFilter(cutoff_frequency_hz=170.0, gain_db=vox_body_db, q=1.0),
-            pb.PeakFilter(cutoff_frequency_hz=280.0, gain_db=-vox_mud_cut, q=1.0),
+            pb.HighpassFilter(cutoff_frequency_hz=85.0),
+            pb.PeakFilter(cutoff_frequency_hz=180.0, gain_db=vox_body_db, q=1.0),
+            pb.PeakFilter(cutoff_frequency_hz=280.0, gain_db=-vox_mud_cut, q=0.9),
             pb.PeakFilter(cutoff_frequency_hz=3000.0, gain_db=vox_pres_db, q=1.1),
-            pb.HighShelfFilter(cutoff_frequency_hz=10000.0, gain_db=vox_air_db),
+            pb.HighShelfFilter(cutoff_frequency_hz=10500.0, gain_db=vox_air_db),
             pb.Compressor(
                 threshold_db=-18.0,
-                ratio=3.0,
-                attack_ms=10.0,
-                release_ms=80.0,
+                ratio=2.5,
+                attack_ms=12.0,
+                release_ms=85.0,
             ),
         ]
     )
     vocals = _run_pedalboard(vox_board, vocals, sr)
 
     if cfg.de_harsh > 0.2:
-        vocals = _dynamic_de_harsh(vocals, sr, cfg.de_harsh * 0.9, low_hz=5200.0, high_hz=9500.0, max_cut_db=5.5)
+        vocals = _dynamic_de_harsh(vocals, sr, cfg.de_harsh * 0.85, low_hz=5500.0, high_hz=9500.0, max_cut_db=3.5)
 
+    # Realistic studio vocal-to-backing LUFS target: -4.0 dB (natural) to -1.0 dB (vocal-forward)
+    # Capped at +3.5 dB max boost so vocals never stick out like karaoke!
     backing_pre = drums + bass + other
     v_lufs = measure_lufs(vocals, sr)
     b_lufs = measure_lufs(backing_pre, sr)
     if v_lufs > -55.0 and b_lufs > -55.0 and cfg.vocal_clarity > 0.05:
-        target_ratio = -1.0 + 3.5 * cfg.vocal_clarity
+        target_ratio = -4.0 + 3.0 * cfg.vocal_clarity
         current_ratio = v_lufs - b_lufs
         if current_ratio < target_ratio:
-            boost_db = float(np.clip(target_ratio - current_ratio, 0.0, 9.0))
+            boost_db = float(np.clip(target_ratio - current_ratio, 0.0, 3.5))
             vocals = (vocals * _db_to_lin(boost_db)).astype(np.float32)
-            actions.append(
-                f"Vocal balance: lifted vocals by +{boost_db:.1f} dB (ratio {current_ratio:+.1f} -> {current_ratio + boost_db:+.1f} dB)"
-            )
+            actions.append(f"Naturally balanced vocals (+{boost_db:.1f} dB)")
 
-    duck_db = 4.2 * cfg.vocal_clarity + 1.0 * cfg.de_blur
-    other = _dynamic_vocal_ducking(other, vocals, sr, max_duck_db=min(6.0, duck_db))
-    if duck_db > 0.5:
-        actions.append(f"Sidechain ducking: carved up to -{min(6.0, duck_db):.1f} dB (1.4-4.2 kHz) from instruments during vocals")
+    # Subtle 1.5-2.5 dB dynamic pocket in `other` so vocals sit cleanly without pushing instruments down
+    duck_db = min(2.6, 2.0 * cfg.vocal_clarity + 0.6 * cfg.de_blur)
+    other = _dynamic_vocal_ducking(other, vocals, sr, max_duck_db=duck_db)
+    if duck_db > 0.4:
+        actions.append("Carved subtle space in instruments for vocal clarity")
 
     # ------------------------------------------------------------------
     # 5. STEREO WIDTH (Mid-Side widening on >300 Hz of instruments)
     # ------------------------------------------------------------------
     if cfg.stereo_width > 0.05:
         other = _widen_stereo_mid_side(other, sr, cfg.stereo_width, crossover_hz=300.0)
-        drums = _widen_stereo_mid_side(drums, sr, cfg.stereo_width * 0.35, crossover_hz=1200.0)
-        actions.append(f"Stereo imaging: Mid-Side widened instruments >300 Hz ({int(cfg.stereo_width*100)}%) while keeping vocals/bass centered")
+        drums = _widen_stereo_mid_side(drums, sr, cfg.stereo_width * 0.30, crossover_hz=1200.0)
+        actions.append("Widened instrument stereo soundstage while keeping vocals & bass centered")
 
     # ------------------------------------------------------------------
     # 6. SUM & MASTER BUS (Glue + Sub-80Hz Mono + Target LUFS + Limiter)
@@ -529,12 +520,12 @@ def auto_mix_stems(
     if cfg.mud_cleanup > 0.1:
         mix = _mono_below_freq(mix, sr, cutoff_hz=80.0)
 
-    master_mud_cut = _adaptive_mud_cut_db(mix, sr, cfg.mud_cleanup * 0.4, ref_ratio_db=-7.5)
+    master_mud_cut = _adaptive_mud_cut_db(mix, sr, cfg.mud_cleanup * 0.3, ref_ratio_db=-7.0)
     master_board = pb.Pedalboard(
         [
-            pb.HighpassFilter(cutoff_frequency_hz=28.0),
-            pb.PeakFilter(cutoff_frequency_hz=310.0, gain_db=-master_mud_cut, q=0.9),
-            pb.Compressor(threshold_db=-12.0, ratio=1.8, attack_ms=25.0, release_ms=120.0),
+            pb.HighpassFilter(cutoff_frequency_hz=26.0),
+            pb.PeakFilter(cutoff_frequency_hz=310.0, gain_db=-master_mud_cut, q=0.85),
+            pb.Compressor(threshold_db=-12.0, ratio=1.6, attack_ms=30.0, release_ms=130.0),
         ]
     )
     mix = _run_pedalboard(master_board, mix, sr)

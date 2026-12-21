@@ -326,6 +326,34 @@ input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer
   font-weight: 700;
 }
 
+.hidden { display: none !important; }
+
+.warn-banner {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.tech-details {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.tech-details summary {
+  font-size: 0.78rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.tech-details[open] summary {
+  margin-bottom: 10px;
+}
+
 .export-row {
   display: flex;
   gap: 10px;

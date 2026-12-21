@@ -179,31 +179,38 @@
           </div>
         </div>
 
-        <!-- Before vs After Metrics -->
-        <div class="metrics-grid" id="metricsGrid">
-          <div class="metric-card">
-            <span class="m-label">Loudness (LUFS)</span>
-            <span class="m-val" id="mLufs">—</span>
-          </div>
-          <div class="metric-card">
-            <span class="m-label">200–500 Hz Mud</span>
-            <span class="m-val" id="mMud">—</span>
-          </div>
-          <div class="metric-card">
-            <span class="m-label">Stereo Width</span>
-            <span class="m-val" id="mWidth">—</span>
-          </div>
-          <div class="metric-card">
-            <span class="m-label">Vocal vs Backing</span>
-            <span class="m-val" id="mVocal">—</span>
-          </div>
-          <div class="metric-card">
-            <span class="m-label">True Peak</span>
-            <span class="m-val" id="mPeak">—</span>
-          </div>
+        <!-- Plain-English Summary (for everyday users) -->
+        <div class="warn-banner hidden" id="fallbackWarn">
+          ⚠️ <strong>Basic CPU Mode Active</strong> — AI stem separation (<code>audio-separator</code>) isn't installed yet, so results are limited. Run with Python 3.10–3.12 + <code>pip install "audio-separator[gpu]"</code> for true studio-grade AI separation.
         </div>
 
         <ul class="actions-log" id="actionsLog"></ul>
+
+        <details class="tech-details">
+          <summary>Advanced Audio Stats (Optional)</summary>
+          <div class="metrics-grid" id="metricsGrid">
+            <div class="metric-card">
+              <span class="m-label">Loudness (LUFS)</span>
+              <span class="m-val" id="mLufs">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">200–500 Hz Mud</span>
+              <span class="m-val" id="mMud">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">Stereo Width</span>
+              <span class="m-val" id="mWidth">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">Vocal vs Backing</span>
+              <span class="m-val" id="mVocal">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">True Peak</span>
+              <span class="m-val" id="mPeak">—</span>
+            </div>
+          </div>
+        </details>
 
         <div class="export-row">
           <a class="btn btn-primary disabled" id="dlFlac" download>⬇ Download 24-bit FLAC</a>
