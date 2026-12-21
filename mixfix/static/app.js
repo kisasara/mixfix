@@ -178,17 +178,38 @@ function renderMetrics(r) {
   });
 }
 
-function setupDownloads(audio, filename) {
-  const stem = filename.replace(/\.[^.]+$/, "");
-  const dlFlac = $("dlFlac");
-  const dlWav = $("dlWav");
-  dlFlac.href = audio.fixed_flac;
-  dlFlac.download = `${stem}_mixfix.flac`;
-  dlFlac.classList.remove("disabled");
+function setupDownloads() {
+  $("dlFlac").disabled = false;
+  $("dlWav").disabled = false;
+  if ($("exportStatus")) $("exportStatus").classList.add("hidden");
+}
 
-  dlWav.href = audio.fixed_wav;
-  dlWav.download = `${stem}_mixfix.wav`;
-  dlWav.classList.remove("disabled");
+async function exportTrack(fmt) {
+  if (!currentJobId) return;
+  const btn = fmt === "flac" ? $("dlFlac") : $("dlWav");
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+  try {
+    const res = await fetch(`/api/jobs/${currentJobId}/export/${fmt}`, { method: "POST" });
+    if (!res.ok) throw new Error("Export failed");
+    const data = await res.json();
+    if ($("exportStatus")) {
+      $("exportStatus").textContent = `✓ Saved to: ${data.saved_path}`;
+      $("exportStatus").classList.remove("hidden");
+    }
+    btn.textContent = `✓ Saved ${fmt.toUpperCase()}!`;
+    setTimeout(() => {
+      btn.textContent = origText;
+      btn.disabled = false;
+    }, 2200);
+  } catch (err) {
+    btn.textContent = "Export Error";
+    setTimeout(() => {
+      btn.textContent = origText;
+      btn.disabled = false;
+    }, 2000);
+  }
 }
 
 async function fetchDecode(url) {
@@ -428,6 +449,9 @@ $("resetStemsBtn").addEventListener("click", () => {
   });
   applyModeGains();
 });
+
+$("dlFlac").addEventListener("click", () => exportTrack("flac"));
+$("dlWav").addEventListener("click", () => exportTrack("wav"));
 
 updateSliderLabels();
 initSystem();

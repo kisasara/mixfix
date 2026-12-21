@@ -359,3 +359,8 @@ input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer
   gap: 10px;
   flex-wrap: wrap;
 }
+.export-status {
+  font-size: 0.8rem;
+  color: #34d399;
+  word-break: break-all;
+}

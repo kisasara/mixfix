@@ -253,3 +253,45 @@ def serve_job_audio(job_id: str, rel_path: str) -> FileResponse:
 
     media_type = "audio/flac" if target.suffix == ".flac" else "audio/wav"
     return FileResponse(path=str(target), media_type=media_type, filename=target.name)
+
+
+@app.post("/api/jobs/{job_id}/export/{fmt}")
+def export_to_downloads(job_id: str, fmt: str, open_folder: bool = True) -> dict:
+    """Save the fixed master directly to the user's Downloads folder (works reliably inside PyWebView)."""
+    import os
+    import subprocess
+
+    if fmt not in ("flac", "wav"):
+        raise HTTPException(status_code=400, detail="Format must be 'flac' or 'wav'")
+
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job or job.status != "done":
+            raise HTTPException(status_code=404, detail="Completed job not found")
+        src = job.output_dir / f"fixed_master.{fmt}"
+        orig_stem = Path(job.filename).stem
+
+    if not src.exists():
+        raise HTTPException(status_code=404, detail="Output file not found")
+
+    downloads = Path.home() / "Downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+
+    dst = downloads / f"{orig_stem}_mixfix.{fmt}"
+    counter = 1
+    while dst.exists():
+        dst = downloads / f"{orig_stem}_mixfix ({counter}).{fmt}"
+        counter += 1
+
+    shutil.copy2(str(src), str(dst))
+
+    if open_folder:
+        try:
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", str(dst)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(dst)])
+        except Exception:
+            pass
+
+    return {"saved_path": str(dst), "filename": dst.name}
