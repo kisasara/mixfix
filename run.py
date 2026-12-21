@@ -23,6 +23,7 @@ VENV_DIR = ROOT / ".venv"
 IS_WIN = os.name == "nt"
 VENV_PY = VENV_DIR / ("Scripts/python.exe" if IS_WIN else "bin/python")
 MARKER = VENV_DIR / ".mixfix_installed_v2"
+APOLLO_MARKER = VENV_DIR / ".mixfix_apollo_v1"
 
 
 def run(cmd: list[str], check: bool = True) -> int:
@@ -138,6 +139,18 @@ def main() -> None:
             run([str(VENV_PY), "-m", "pip", "install", "audio-separator[cpu]"], check=False)
 
         MARKER.write_text("done\n", encoding="utf-8")
+
+    if not APOLLO_MARKER.exists() and shutil.which("nvidia-smi") is not None:
+        print("\n[Apollo GAN] Setting up Apollo neural audio restorer (default ON for GPU)...")
+        run(
+            [
+                str(VENV_PY),
+                "-c",
+                "from mixfix.restorer import install_apollo; ok, msg = install_apollo(); print(msg)",
+            ],
+            check=False,
+        )
+        APOLLO_MARKER.write_text("done\n", encoding="utf-8")
 
     print("\n[3/3] Launching MixFix Studio...")
     run([str(VENV_PY), "-m", "mixfix", "serve", "--window"])
