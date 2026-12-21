@@ -14,6 +14,7 @@ import soundfile as sf
 
 from .dsp import analyze_audio, analyze_stems, auto_mix_stems, match_loudness_for_ab
 from .models import MixConfig, MixReport, resolve_config
+from .reference import STUDIO_PROFILES, compute_ltas_db
 from .restorer import restore_stems_neural, run_apollo_restore
 from .separator import STEM_NAMES, detect_hardware, separate_stems
 
@@ -70,8 +71,9 @@ def process_audio_file(
     progress_cb: Optional[ProgressCallback] = None,
     cached_raw_stems: Optional[Dict[str, np.ndarray]] = None,
     cached_separator_name: Optional[str] = None,
+    reference_path: Optional[Path] = None,
 ) -> Tuple[MixReport, Dict[str, np.ndarray], str]:
-    """Run full pipeline: Load -> Separate -> GPU Neural Restore -> Auto-Mix DSP -> Export."""
+    """Run full pipeline: Load -> 6-Stem Separate -> GPU Neural Restore -> Auto-Mix + Reference Match -> Export."""
     cfg = resolve_config(config)
     output_dir.mkdir(parents=True, exist_ok=True)
     stems_dir = output_dir / "stems"
@@ -98,6 +100,18 @@ def process_audio_file(
 
     stems_before = analyze_stems(raw_stems, sr)
 
+    # Resolve reference tonal curve (custom uploaded reference song OR built-in studio profile)
+    ref_curve = None
+    ref_label = None
+    if reference_path is not None and reference_path.exists():
+        ref_audio, ref_sr = load_audio_file(reference_path)
+        ref_curve = compute_ltas_db(ref_audio, ref_sr)
+        ref_label = reference_path.name
+    elif cfg.reference_profile in STUDIO_PROFILES:
+        prof = STUDIO_PROFILES[cfg.reference_profile]
+        ref_curve = prof["curve_db"]  # type: ignore[assignment]
+        ref_label = str(prof["label"])
+
     # Optional Stage 1.5: GPU Neural De-Reverb / Un-Blur on separated stems
     neural_actions = []
     working_stems = raw_stems
@@ -108,7 +122,13 @@ def process_audio_file(
         )
 
     _emit("mixing", 75)
-    fixed_master, processed_stems, dsp_actions = auto_mix_stems(working_stems, sr, cfg)
+    fixed_master, processed_stems, dsp_actions = auto_mix_stems(
+        working_stems,
+        sr,
+        cfg,
+        reference_curve_db=ref_curve,
+        reference_label=ref_label,
+    )
 
     # Optional Stage 2.5: Apollo GAN neural super-resolution on final master (if installed)
     apollo_actions = []

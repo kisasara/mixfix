@@ -14,7 +14,7 @@ from scipy import ndimage, signal
 
 logger = logging.getLogger(__name__)
 
-STEM_NAMES = ("vocals", "drums", "bass", "other")
+STEM_NAMES = ("vocals", "drums", "bass", "guitar", "piano", "other")
 
 
 def detect_hardware() -> str:
@@ -82,12 +82,12 @@ def _separate_with_audio_separator(
     audio: np.ndarray,
     sr: int,
     vocal_model: str = "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
-    inst_model: str = "htdemucs_ft.yaml",
+    inst_model: str = "htdemucs_6s.yaml",
 ) -> Tuple[Dict[str, np.ndarray], str]:
-    """Run 2-pass SOTA GPU stem separation using `audio-separator`:
+    """Run 2-pass SOTA 6-stem GPU separation using `audio-separator`:
 
     Pass 1: BS-RoFormer (12.97 dB SDR) -> ultra-clean Vocals + Instrumental
-    Pass 2: HTDemucs FT on Instrumental -> Drums + Bass + Other (zero vocal bleed)
+    Pass 2: HTDemucs 6-Stem on Instrumental -> Drums + Bass + Guitar + Piano + Other
 
     Downloads model weights once to `~/.mixfix/models` on first run.
     Override via MIXFIX_VOCAL_MODEL / MIXFIX_INST_MODEL env vars.
@@ -129,7 +129,7 @@ def _separate_with_audio_separator(
         if vox_path is not None:
             stems["vocals"] = _read_aligned_stereo(vox_path, n_samples)
 
-        # Pass 2: Split clean instrumental into drums, bass, other with HTDemucs FT
+        # Pass 2: Split clean instrumental into drums, bass, guitar, piano, other with HTDemucs 6s
         inst_source = inst_path if inst_path is not None else in_wav
         sep2_dir = tmp_path / "pass2"
         sep2_dir.mkdir(exist_ok=True)
@@ -148,6 +148,10 @@ def _separate_with_audio_separator(
                 stems["drums"] = _read_aligned_stereo(fpath, n_samples)
             elif "bass" in lower:
                 stems["bass"] = _read_aligned_stereo(fpath, n_samples)
+            elif "guitar" in lower:
+                stems["guitar"] = _read_aligned_stereo(fpath, n_samples)
+            elif "piano" in lower:
+                stems["piano"] = _read_aligned_stereo(fpath, n_samples)
             elif "other" in lower:
                 stems["other"] = _read_aligned_stereo(fpath, n_samples)
             elif "vocal" in lower and "vocals" not in stems:
@@ -157,7 +161,7 @@ def _separate_with_audio_separator(
             if name not in stems:
                 stems[name] = np.zeros((n_samples, 2), dtype=np.float32)
 
-        return stems, f"2-pass GPU ({chosen_vox} + {chosen_inst})"
+        return stems, f"6-Stem GPU ({chosen_vox} + {chosen_inst})"
 
 
 def _sos_filter(audio: np.ndarray, sos: np.ndarray) -> np.ndarray:
@@ -172,7 +176,6 @@ def _hpss_mask(mono: np.ndarray, sr: int) -> Tuple[np.ndarray, np.ndarray]:
     _, _, Zxx = signal.stft(mono, fs=sr, nperseg=nperseg, noverlap=noverlap)
     mag = np.abs(Zxx)
 
-    # Harmonic = smooth across time; Percussive = smooth across frequency
     harm = signal.medfilt2d(mag, kernel_size=(1, 17))
     perc = signal.medfilt2d(mag, kernel_size=(17, 1))
 
@@ -189,16 +192,14 @@ def _hpss_mask(mono: np.ndarray, sr: int) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _separate_instrumental_dsp(audio: np.ndarray, sr: int) -> Dict[str, np.ndarray]:
-    """Split an instrumental track into bass, drums, and other using crossover + HPSS."""
+    """Split an instrumental track into bass, drums, guitar, piano, and other via crossover + HPSS."""
     audio = _ensure_stereo(audio)
     nyq = sr * 0.5
 
-    # 1. Bass: low-pass below 150 Hz (harmonic portion)
     sos_bass = signal.butter(4, min(150.0 / nyq, 0.99), btype="lowpass", output="sos")
     low_band = _sos_filter(audio, sos_bass)
     rest = audio - low_band
 
-    # 2. HPSS on stereo channels to isolate percussive drums vs harmonic instruments
     drum_ch = []
     harm_ch = []
     for ch in range(2):
@@ -206,32 +207,36 @@ def _separate_instrumental_dsp(audio: np.ndarray, sr: int) -> Dict[str, np.ndarr
         harm_ch.append(h)
         drum_ch.append(p)
     drums_hi = np.stack(drum_ch, axis=-1)
-    other = np.stack(harm_ch, axis=-1)
+    harm_all = np.stack(harm_ch, axis=-1)
 
-    # Also separate kick transient from sub-bass in low_band
     low_h_l, low_p_l = _hpss_mask(low_band[:, 0], sr)
     low_h_r, low_p_r = _hpss_mask(low_band[:, 1], sr)
     bass = np.stack([low_h_l, low_h_r], axis=-1)
     kick = np.stack([low_p_l, low_p_r], axis=-1)
     drums = drums_hi + kick
 
+    # Approximate guitar (mid-upper 500-4500 Hz side-weighted) & piano (200-2000 Hz) with exact reconstruction
+    sos_gtr = signal.butter(3, [min(600.0 / nyq, 0.94), min(4500.0 / nyq, 0.98)], btype="bandpass", output="sos")
+    guitar = (_sos_filter(harm_all, sos_gtr) * 0.45).astype(np.float32)
+    rem = harm_all - guitar
+    sos_pno = signal.butter(3, [min(180.0 / nyq, 0.94), min(2200.0 / nyq, 0.98)], btype="bandpass", output="sos")
+    piano = (_sos_filter(rem, sos_pno) * 0.45).astype(np.float32)
+    other = (rem - piano).astype(np.float32)
+
     return {
         "drums": drums.astype(np.float32),
         "bass": bass.astype(np.float32),
-        "other": other.astype(np.float32),
+        "guitar": guitar,
+        "piano": piano,
+        "other": other,
     }
 
 
 def separate_with_dsp_fallback(audio: np.ndarray, sr: int) -> Tuple[Dict[str, np.ndarray], str]:
-    """Fast, zero-download DSP stem separator (Mid-Side + Bandpass + HPSS).
-
-    Useful for instant CPU-only testing and local development when neural weights
-    aren't installed yet. Guarantees perfect reconstruction (sum of stems == original).
-    """
+    """Fast, zero-download 6-stem DSP separator (Mid-Side + Bandpass + HPSS)."""
     audio = _ensure_stereo(audio)
     nyq = sr * 0.5
 
-    # Mid-Side decomposition: vocals sit predominantly in Mid (200 Hz - 7 kHz, harmonic)
     mid = 0.5 * (audio[:, 0] + audio[:, 1])
     side = 0.5 * (audio[:, 0] - audio[:, 1])
 
@@ -244,7 +249,6 @@ def separate_with_dsp_fallback(audio: np.ndarray, sr: int) -> Tuple[Dict[str, np
     mid_vox_band = signal.sosfiltfilt(sos_vox, mid).astype(np.float32)
     vox_harm, _ = _hpss_mask(mid_vox_band, sr)
 
-    # Soft vocal gate: scale down where side energy dominates mid energy (wide guitars/synths)
     mid_env = np.sqrt(
         ndimage.uniform_filter1d(mid_vox_band**2, size=max(1, int(sr * 0.04))) + 1e-10
     )
@@ -252,12 +256,10 @@ def separate_with_dsp_fallback(audio: np.ndarray, sr: int) -> Tuple[Dict[str, np
         ndimage.uniform_filter1d(side**2, size=max(1, int(sr * 0.04))) + 1e-10
     )
     center_ratio = np.clip(mid_env / (mid_env + side_env + 1e-8), 0.0, 1.0)
-    # Emphasize strong center presence
     vocal_mask = np.clip((center_ratio - 0.35) / 0.55, 0.0, 1.0).astype(np.float32)
     vox_mono = vox_harm * vocal_mask
     vocals = np.stack([vox_mono, vox_mono], axis=-1)
 
-    # Subtract vocals so stem sum reconstructs the original signal cleanly
     instrumental = audio - vocals
     inst_stems = _separate_instrumental_dsp(instrumental, sr)
 
@@ -265,9 +267,11 @@ def separate_with_dsp_fallback(audio: np.ndarray, sr: int) -> Tuple[Dict[str, np
         "vocals": vocals.astype(np.float32),
         "drums": inst_stems["drums"],
         "bass": inst_stems["bass"],
+        "guitar": inst_stems["guitar"],
+        "piano": inst_stems["piano"],
         "other": inst_stems["other"],
     }
-    return stems, "dsp_fallback (Mid-Side + HPSS)"
+    return stems, "dsp_fallback (6-Stem Mid-Side + HPSS)"
 
 
 def separate_stems(
@@ -275,7 +279,7 @@ def separate_stems(
     sr: int,
     backend: str = "auto",
 ) -> Tuple[Dict[str, np.ndarray], str]:
-    """Separate a stereo mix into vocals, drums, bass, and other stems."""
+    """Separate a stereo mix into 6 stems: vocals, drums, bass, guitar, piano, other."""
     audio = _ensure_stereo(audio)
 
     if backend == "bs_roformer":

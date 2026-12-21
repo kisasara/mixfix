@@ -47,6 +47,10 @@ class MixConfig(BaseModel):
     neural_restore: bool = Field(
         True, description="Run GPU neural de-reverb/un-blur & optional Apollo restoration when available"
     )
+    reference_profile: Literal["none", "hifi_studio", "warm_audiophile", "clean_jpop", "custom_file"] = "none"
+    reference_strength: float = Field(
+        0.65, ge=0.0, le=1.0, description="How strongly to match spectral tonal balance to the reference"
+    )
     separator_backend: Literal["auto", "bs_roformer", "dsp_fallback"] = "auto"
 
 

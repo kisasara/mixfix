@@ -11,7 +11,7 @@ Addresses 6 core mix problems on separated stems:
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pedalboard as pb
@@ -134,11 +134,13 @@ def analyze_audio(audio: np.ndarray, sr: int) -> AudioMetrics:
 
 
 def analyze_stems(stems: Dict[str, np.ndarray], sr: int) -> StemMetrics:
-    """Measure vocal-to-backing balance and drum crest factor."""
+    """Measure vocal-to-backing balance and drum crest factor across 4 or 6 stems."""
     vocals = _ensure_stereo(stems["vocals"])
     backing = (
         _ensure_stereo(stems["drums"])
         + _ensure_stereo(stems["bass"])
+        + _ensure_stereo(stems.get("guitar", np.zeros_like(vocals)))
+        + _ensure_stereo(stems.get("piano", np.zeros_like(vocals)))
         + _ensure_stereo(stems["other"])
     )
     drums = _ensure_stereo(stems["drums"])
@@ -390,24 +392,31 @@ def auto_mix_stems(
     stems: Dict[str, np.ndarray],
     sr: int,
     config: MixConfig,
+    reference_curve_db: Optional[np.ndarray] = None,
+    reference_label: Optional[str] = None,
 ) -> Tuple[np.ndarray, Dict[str, np.ndarray], List[str]]:
-    """Run the complete 4-stem auto-mix & mastering pipeline with musical, studio-grade tolerances."""
+    """Run the complete 6-stem auto-mix & mastering pipeline with studio-grade tolerances."""
+    from .reference import apply_reference_match
+
     cfg = resolve_config(config)
     actions: List[str] = []
 
     vocals = _ensure_stereo(stems["vocals"])
     drums = _ensure_stereo(stems["drums"])
     bass = _ensure_stereo(stems["bass"])
+    guitar = _ensure_stereo(stems.get("guitar", np.zeros_like(vocals)))
+    piano = _ensure_stereo(stems.get("piano", np.zeros_like(vocals)))
     other = _ensure_stereo(stems["other"])
 
     # ------------------------------------------------------------------
-    # 1. INSTRUMENT & BASS POLISH (Clean mud, keep body & musical air)
+    # 1. INSTRUMENT & BASS POLISH (6-stem: guitar, piano, other, bass)
     # ------------------------------------------------------------------
     other_mud_cut = _adaptive_mud_cut_db(other, sr, cfg.mud_cleanup, ref_ratio_db=-7.5)
+    guitar_mud_cut = _adaptive_mud_cut_db(guitar, sr, cfg.mud_cleanup, ref_ratio_db=-7.0)
+    piano_mud_cut = _adaptive_mud_cut_db(piano, sr, cfg.mud_cleanup * 0.65, ref_ratio_db=-7.0)
     bass_mud_cut = _adaptive_mud_cut_db(bass, sr, cfg.mud_cleanup, ref_ratio_db=-6.0)
     vox_mud_cut = _adaptive_mud_cut_db(vocals, sr, cfg.mud_cleanup * 0.6, ref_ratio_db=-7.0)
 
-    # Give instruments clean stereo presence/air (+1.4 dB @ 11 kHz) unless heavy de-harshing
     other_air_db = 1.4 * (1.0 - 0.8 * cfg.de_harsh) - 0.8 * cfg.de_harsh
     other_board = pb.Pedalboard(
         [
@@ -418,6 +427,29 @@ def auto_mix_stems(
         ]
     )
     other = _run_pedalboard(other_board, other, sr)
+
+    # Guitar stem: clean mud, keep punch, tame harsh distorted fizz (3.5-7.5 kHz)
+    if float(np.sqrt(np.mean(guitar**2))) > 1e-5:
+        guitar_board = pb.Pedalboard(
+            [
+                pb.HighpassFilter(cutoff_frequency_hz=95.0),
+                pb.PeakFilter(cutoff_frequency_hz=300.0, gain_db=-guitar_mud_cut, q=0.8),
+                pb.Compressor(threshold_db=-18.0, ratio=2.0, attack_ms=18.0, release_ms=95.0),
+            ]
+        )
+        guitar = _run_pedalboard(guitar_board, guitar, sr)
+
+    # Piano stem: preserve sparkle & warmth (never dull piano highs!)
+    if float(np.sqrt(np.mean(piano**2))) > 1e-5:
+        piano_board = pb.Pedalboard(
+            [
+                pb.HighpassFilter(cutoff_frequency_hz=65.0),
+                pb.PeakFilter(cutoff_frequency_hz=280.0, gain_db=-piano_mud_cut, q=0.75),
+                pb.HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=0.8),
+                pb.Compressor(threshold_db=-19.0, ratio=1.6, attack_ms=25.0, release_ms=120.0),
+            ]
+        )
+        piano = _run_pedalboard(piano_board, piano, sr)
 
     sub_warmth_db = 1.6 * max(0.3, cfg.de_harsh)
     bass_board = pb.Pedalboard(
@@ -434,14 +466,16 @@ def auto_mix_stems(
         actions.append("Cleaned low-mid mud and tightened bass center")
 
     # ------------------------------------------------------------------
-    # 2. DE-HARSH (3.5-8 kHz FIZZ TAME) & DE-BLUR (GENTLE SEPARATION)
+    # 2. DE-HARSH (GUITAR & SYNTH FIZZ TAME) & DE-BLUR (GENTLE SEPARATION)
     # ------------------------------------------------------------------
     if cfg.de_harsh > 0.15:
         other = _dynamic_de_harsh(other, sr, cfg.de_harsh, low_hz=3400.0, high_hz=8200.0, max_cut_db=3.2)
-        actions.append("Tamed harsh upper-mid fizz and added low-end warmth")
+        guitar = _dynamic_de_harsh(guitar, sr, cfg.de_harsh, low_hz=3200.0, high_hz=7600.0, max_cut_db=3.8)
+        actions.append("Tamed harsh guitar/synth fizz without dulling piano or vocals")
 
     if cfg.de_blur > 0.15:
         other = _de_blur_sustain(other, sr, cfg.de_blur)
+        guitar = _de_blur_sustain(guitar, sr, cfg.de_blur * 0.85)
         drums = _de_blur_sustain(drums, sr, cfg.de_blur * 0.5)
         actions.append("Tightened smeared instrument wash for clearer separation")
 
@@ -479,9 +513,7 @@ def auto_mix_stems(
     if cfg.de_harsh > 0.2:
         vocals = _dynamic_de_harsh(vocals, sr, cfg.de_harsh * 0.85, low_hz=5500.0, high_hz=9500.0, max_cut_db=3.5)
 
-    # Realistic studio vocal-to-backing LUFS target: -4.0 dB (natural) to -1.0 dB (vocal-forward)
-    # Capped at +3.5 dB max boost so vocals never stick out like karaoke!
-    backing_pre = drums + bass + other
+    backing_pre = drums + bass + guitar + piano + other
     v_lufs = measure_lufs(vocals, sr)
     b_lufs = measure_lufs(backing_pre, sr)
     if v_lufs > -55.0 and b_lufs > -55.0 and cfg.vocal_clarity > 0.05:
@@ -492,33 +524,46 @@ def auto_mix_stems(
             vocals = (vocals * _db_to_lin(boost_db)).astype(np.float32)
             actions.append(f"Naturally balanced vocals (+{boost_db:.1f} dB)")
 
-    # Subtle 1.5-2.5 dB dynamic pocket in `other` so vocals sit cleanly without pushing instruments down
     duck_db = min(2.6, 2.0 * cfg.vocal_clarity + 0.6 * cfg.de_blur)
     other = _dynamic_vocal_ducking(other, vocals, sr, max_duck_db=duck_db)
+    guitar = _dynamic_vocal_ducking(guitar, vocals, sr, max_duck_db=duck_db * 0.9)
+    piano = _dynamic_vocal_ducking(piano, vocals, sr, max_duck_db=duck_db * 0.5)
     if duck_db > 0.4:
-        actions.append("Carved subtle space in instruments for vocal clarity")
+        actions.append("Carved subtle vocal pocket out of guitars, piano & synths")
 
     # ------------------------------------------------------------------
-    # 5. STEREO WIDTH (Mid-Side widening on >300 Hz of instruments)
+    # 5. 3D STEREO IMAGING (Guitars & synths wide, piano balanced, vocal/bass center)
     # ------------------------------------------------------------------
     if cfg.stereo_width > 0.05:
+        guitar = _widen_stereo_mid_side(guitar, sr, min(1.0, cfg.stereo_width * 1.1), crossover_hz=250.0)
         other = _widen_stereo_mid_side(other, sr, cfg.stereo_width, crossover_hz=300.0)
+        piano = _widen_stereo_mid_side(piano, sr, cfg.stereo_width * 0.55, crossover_hz=350.0)
         drums = _widen_stereo_mid_side(drums, sr, cfg.stereo_width * 0.30, crossover_hz=1200.0)
-        actions.append("Widened instrument stereo soundstage while keeping vocals & bass centered")
+        actions.append("Separated instruments into a wider 3D soundstage with centered vocals & bass")
 
     # ------------------------------------------------------------------
-    # 6. SUM & MASTER BUS (Glue + Sub-80Hz Mono + Target LUFS + Limiter)
+    # 6. SUM, REFERENCE TONE MATCH & MASTER BUS
     # ------------------------------------------------------------------
     processed_stems = {
         "vocals": vocals,
         "drums": drums,
         "bass": bass,
+        "guitar": guitar,
+        "piano": piano,
         "other": other,
     }
-    mix = vocals + drums + bass + other
+    mix = vocals + drums + bass + guitar + piano + other
 
     if cfg.mud_cleanup > 0.1:
         mix = _mono_below_freq(mix, sr, cutoff_hz=80.0)
+
+    # Optional Reference-Track Tone Matching (built-in studio profile or custom reference song)
+    if reference_curve_db is not None and cfg.reference_strength > 0.05:
+        mix, avg_corr = apply_reference_match(
+            mix, sr, target_curve_db=reference_curve_db, strength=cfg.reference_strength
+        )
+        label = reference_label or cfg.reference_profile
+        actions.append(f"Matched tonal balance to reference: {label} (avg {avg_corr:.1f} dB smooth EQ)")
 
     master_mud_cut = _adaptive_mud_cut_db(mix, sr, cfg.mud_cleanup * 0.3, ref_ratio_db=-7.0)
     master_board = pb.Pedalboard(
@@ -555,9 +600,35 @@ def auto_mix_stems(
         for k in processed_stems:
             processed_stems[k] = (processed_stems[k] * trim).astype(np.float32)
 
-    actions.append(f"Master bus: normalized to {cfg.target_lufs:.1f} LUFS with -1.0 dBTP true-peak ceiling")
+    actions.append(f"Mastered cleanly to {cfg.target_lufs:.1f} LUFS with zero clipping")
 
     return mix, processed_stems, actions
+
+
+def render_custom_stem_mix(
+    stems: Dict[str, np.ndarray],
+    sr: int,
+    stem_gains: Dict[str, float],
+) -> np.ndarray:
+    """Sum processed stems with user's custom mixer fader gains and apply -1.0 dBTP safety limiting."""
+    total: Optional[np.ndarray] = None
+    for name, arr in stems.items():
+        gain = float(np.clip(stem_gains.get(name, 1.0), 0.0, 2.5))
+        scaled = (_ensure_stereo(arr) * gain).astype(np.float32)
+        total = scaled if total is None else (total + scaled)
+
+    if total is None:
+        return np.zeros((sr, 2), dtype=np.float32)
+
+    tp_db = measure_true_peak_db(total)
+    if tp_db > -1.0:
+        limiter = pb.Pedalboard([pb.Limiter(threshold_db=-1.1, release_ms=70.0)])
+        total = _run_pedalboard(limiter, total, sr)
+        tp_after = measure_true_peak_db(total)
+        if tp_after > -1.0:
+            total = (total * _db_to_lin(-1.05 - tp_after)).astype(np.float32)
+
+    return total.astype(np.float32)
 
 
 def match_loudness_for_ab(original: np.ndarray, target_lufs: float, sr: int) -> np.ndarray:

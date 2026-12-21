@@ -364,3 +364,117 @@ input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer
   color: #34d399;
   word-break: break-all;
 }
+
+.opt-tag {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 4px;
+}
+
+.badge-btn {
+  cursor: pointer;
+  color: #a5b4fc;
+  border-color: rgba(99, 102, 241, 0.5);
+  transition: all 0.15s;
+}
+.badge-btn:hover {
+  background: rgba(99, 102, 241, 0.2);
+  color: #fff;
+}
+
+.ref-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.select-input {
+  width: 100%;
+  background: var(--card-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+}
+.ref-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ref-name {
+  font-size: 0.74rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 0.76rem;
+}
+
+.fine-details {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+.fine-details summary {
+  font-size: 0.8rem;
+  color: #cbd5f5;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+}
+.fine-details[open] summary {
+  margin-bottom: 12px;
+}
+
+.blind-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.transport-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.volume-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0e111a;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 10px;
+}
+.volume-control input[type="range"] {
+  width: 110px;
+}
+.vol-icon { font-size: 0.9rem; }
+.vol-val {
+  font-size: 0.76rem;
+  color: #a5b4fc;
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.stem-grid.six-stems {
+  grid-template-columns: repeat(3, 1fr);
+}
+@media (max-width: 600px) {
+  .stem-grid.six-stems {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

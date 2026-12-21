@@ -134,30 +134,71 @@ def run_apollo_restore(audio: np.ndarray, sr: int) -> Tuple[np.ndarray, Optional
     return audio, None
 
 
+def install_apollo() -> Tuple[bool, str]:
+    """Download JusperLee/Apollo source and Hugging Face checkpoint into ~/.mixfix/Apollo (no git needed)."""
+    import io
+    import urllib.request
+    import zipfile
+
+    target = Path.home() / ".mixfix" / "Apollo"
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if not (target / "inference.py").exists():
+            url = "https://github.com/JusperLee/Apollo/archive/refs/heads/main.zip"
+            with urllib.request.urlopen(url, timeout=60) as resp:
+                data = resp.read()
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                zf.extractall(target.parent)
+            extracted = target.parent / "Apollo-main"
+            if extracted.exists():
+                if target.exists():
+                    import shutil
+
+                    shutil.rmtree(target, ignore_errors=True)
+                extracted.rename(target)
+
+        # Install huggingface_hub if missing so Apollo can fetch its checkpoint on first run
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "huggingface_hub", "omegaconf"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True, f"Installed Apollo to {target}"
+    except Exception as exc:
+        return False, f"Failed to install Apollo: {exc}"
+
+
 def restore_stems_neural(
     stems: Dict[str, np.ndarray],
     sr: int,
     de_blur: float,
     enabled: bool = True,
 ) -> Tuple[Dict[str, np.ndarray], List[str]]:
-    """Apply GPU neural de-reverb / un-blurring to vocals & instruments when available."""
+    """Apply GPU neural de-reverb / un-blurring to vocals, guitar & instruments when available."""
     if not enabled or de_blur <= 0.15 or not has_audio_separator():
         return stems, []
 
     out = dict(stems)
     actions: List[str] = []
 
-    # Strip excess reverb/wash from vocals & dense `other` instruments using Mel-Band RoFormer
     try:
-        clean_vox = _run_dereverb_stem(out["vocals"], sr, wet_dry_blend=min(0.70, de_blur * 0.85))
+        clean_vox = _run_dereverb_stem(out["vocals"], sr, wet_dry_blend=min(0.65, de_blur * 0.80))
         if clean_vox is not None:
             out["vocals"] = clean_vox
-            actions.append(f"Neural De-Reverb (GPU): cleaned vocal reverb/wash ({int(de_blur*85)}% blend)")
+            actions.append("Neural De-Reverb (GPU): cleaned vocal wash")
 
-        clean_other = _run_dereverb_stem(out["other"], sr, wet_dry_blend=min(0.60, de_blur * 0.70))
+        if "guitar" in out and float(np.sqrt(np.mean(out["guitar"] ** 2))) > 1e-5:
+            clean_gtr = _run_dereverb_stem(out["guitar"], sr, wet_dry_blend=min(0.55, de_blur * 0.65))
+            if clean_gtr is not None:
+                out["guitar"] = clean_gtr
+                actions.append("Neural De-Blur (GPU): tightened smeared guitar wash")
+
+        clean_other = _run_dereverb_stem(out["other"], sr, wet_dry_blend=min(0.55, de_blur * 0.65))
         if clean_other is not None:
             out["other"] = clean_other
-            actions.append(f"Neural De-Blur (GPU): stripped smeared reverb/wash from instruments ({int(de_blur*70)}% blend)")
+            actions.append("Neural De-Blur (GPU): stripped smeared synth/string reverb")
     except Exception as exc:
         logger.warning("Neural de-reverb skipped (%s)", exc)
 

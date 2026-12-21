@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -11,17 +14,18 @@ from pathlib import Path
 from typing import Dict, Optional
 
 import numpy as np
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from .dsp import render_custom_stem_mix
 from .models import PRESET_META, PRESETS, MixConfig, MixReport
-from .pipeline import process_audio_file
-from .restorer import find_apollo_dir
-from .separator import detect_hardware, has_audio_separator
+from .pipeline import load_audio_file, process_audio_file, save_flac, save_wav
+from .reference import get_reference_profiles_meta
+from .restorer import find_apollo_dir, install_apollo
+from .separator import STEM_NAMES, detect_hardware, has_audio_separator
 from .synthetic import write_demo_bad_mix_flac
-
-import sys
 
 STATIC_DIR = (
     Path(getattr(sys, "_MEIPASS")) / "mixfix" / "static"
@@ -32,6 +36,11 @@ JOBS_ROOT = Path(tempfile.gettempdir()) / "mixfix_jobs"
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
 
 
+class ExportRequest(BaseModel):
+    stem_gains: Optional[Dict[str, float]] = None
+    open_folder: bool = True
+
+
 @dataclass
 class JobState:
     job_id: str
@@ -39,6 +48,7 @@ class JobState:
     input_path: Path
     output_dir: Path
     config: MixConfig
+    reference_path: Optional[Path] = None
     status: str = "queued"  # queued | processing | done | error
     stage: str = "queued"
     progress: int = 0
@@ -51,7 +61,7 @@ class JobState:
 _JOBS: Dict[str, JobState] = {}
 _JOBS_LOCK = threading.Lock()
 
-app = FastAPI(title="MixFix Local Studio", version="0.1.0")
+app = FastAPI(title="MixFix Local Studio", version="0.2.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -79,6 +89,7 @@ def _run_job(job_id: str, use_cached_stems: bool = False) -> None:
             progress_cb=on_progress,
             cached_raw_stems=job.cached_raw_stems if use_cached_stems else None,
             cached_separator_name=job.cached_separator_name if use_cached_stems else None,
+            reference_path=job.reference_path,
         )
         with _JOBS_LOCK:
             job.report = report
@@ -103,16 +114,12 @@ def _serialize_job(job: JobState) -> dict:
             "original_raw": f"{base}/original_raw.wav",
             "fixed_wav": f"{base}/fixed_master.wav",
             "fixed_flac": f"{base}/fixed_master.flac",
-            "stems": {
-                "vocals": f"{base}/stems/vocals.wav",
-                "drums": f"{base}/stems/drums.wav",
-                "bass": f"{base}/stems/bass.wav",
-                "other": f"{base}/stems/other.wav",
-            },
+            "stems": {name: f"{base}/stems/{name}.wav" for name in STEM_NAMES},
         }
     return {
         "job_id": job.job_id,
         "filename": job.filename,
+        "reference_filename": job.reference_path.name if job.reference_path else None,
         "status": job.status,
         "stage": job.stage,
         "progress": job.progress,
@@ -136,13 +143,23 @@ def system_info() -> dict:
         "apollo_installed": find_apollo_dir() is not None,
         "presets": PRESETS,
         "preset_meta": PRESET_META,
+        "reference_profiles": get_reference_profiles_meta(),
+        "stems": list(STEM_NAMES),
     }
+
+
+@app.post("/api/setup/apollo")
+def setup_apollo() -> dict:
+    """One-click download & setup for JusperLee/Apollo GAN restorer (no git required)."""
+    ok, msg = install_apollo()
+    return {"ok": ok, "message": msg, "apollo_installed": find_apollo_dir() is not None}
 
 
 @app.post("/api/jobs")
 async def create_job(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    reference_file: Optional[UploadFile] = File(None),
     preset: str = Form("balanced"),
     vocal_clarity: float = Form(0.70),
     drum_punch: float = Form(0.65),
@@ -152,6 +169,8 @@ async def create_job(
     de_blur: float = Form(0.15),
     target_lufs: float = Form(-14.0),
     neural_restore: bool = Form(True),
+    reference_profile: str = Form("none"),
+    reference_strength: float = Form(0.65),
     separator_backend: str = Form("auto"),
 ) -> dict:
     job_id = uuid.uuid4().hex[:10]
@@ -163,6 +182,13 @@ async def create_job(
     with input_path.open("wb") as dst:
         shutil.copyfileobj(file.file, dst)
 
+    ref_path = None
+    if reference_file is not None and reference_file.filename:
+        safe_ref = Path(reference_file.filename).name
+        ref_path = job_dir / f"ref_{safe_ref}"
+        with ref_path.open("wb") as dst:
+            shutil.copyfileobj(reference_file.file, dst)
+
     cfg = MixConfig(
         preset=preset,  # type: ignore[arg-type]
         vocal_clarity=vocal_clarity,
@@ -173,6 +199,8 @@ async def create_job(
         de_blur=de_blur,
         target_lufs=target_lufs,
         neural_restore=neural_restore,
+        reference_profile=reference_profile,  # type: ignore[arg-type]
+        reference_strength=reference_strength,
         separator_backend=separator_backend,  # type: ignore[arg-type]
     )
     job = JobState(
@@ -181,12 +209,37 @@ async def create_job(
         input_path=input_path,
         output_dir=job_dir / "out",
         config=cfg,
+        reference_path=ref_path,
     )
     with _JOBS_LOCK:
         _JOBS[job_id] = job
 
     background_tasks.add_task(_run_job, job_id, False)
     return _serialize_job(job)
+
+
+@app.post("/api/jobs/{job_id}/reference")
+async def upload_job_reference(
+    job_id: str,
+    reference_file: UploadFile = File(...),
+) -> dict:
+    """Attach a custom reference song to an existing job for instant reference-matched remixing."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        job_dir = job.input_path.parent
+
+    safe_ref = Path(reference_file.filename or "reference.flac").name
+    ref_path = job_dir / f"ref_{safe_ref}"
+    with ref_path.open("wb") as dst:
+        shutil.copyfileobj(reference_file.file, dst)
+
+    with _JOBS_LOCK:
+        job.reference_path = ref_path
+        job.config = job.config.model_copy(update={"reference_profile": "custom_file"})
+
+    return {"reference_filename": safe_ref}
 
 
 @app.post("/api/demo")
@@ -223,13 +276,15 @@ def get_job(job_id: str) -> dict:
 
 @app.post("/api/jobs/{job_id}/remix")
 def remix_job(job_id: str, config: MixConfig, background_tasks: BackgroundTasks) -> dict:
-    """Re-run only the fast DSP stage using cached separated stems (~1-2s)."""
+    """Re-run only the fast DSP + reference matching stage using cached 6 stems (~1-2s)."""
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
         if job.cached_raw_stems is None:
             raise HTTPException(status_code=409, detail="Stems are not ready yet")
+        if config.reference_profile != "custom_file":
+            job.reference_path = None
         job.config = config
         job.status = "processing"
         job.stage = "mixing"
@@ -256,11 +311,12 @@ def serve_job_audio(job_id: str, rel_path: str) -> FileResponse:
 
 
 @app.post("/api/jobs/{job_id}/export/{fmt}")
-def export_to_downloads(job_id: str, fmt: str, open_folder: bool = True) -> dict:
-    """Save the fixed master directly to the user's Downloads folder (works reliably inside PyWebView)."""
-    import os
-    import subprocess
-
+def export_to_downloads(
+    job_id: str,
+    fmt: str,
+    payload: Optional[ExportRequest] = Body(default=None),
+) -> dict:
+    """Save either the fixed master OR the user's custom 6-stem balance directly to Downloads."""
     if fmt not in ("flac", "wav"):
         raise HTTPException(status_code=400, detail="Format must be 'flac' or 'wav'")
 
@@ -268,7 +324,8 @@ def export_to_downloads(job_id: str, fmt: str, open_folder: bool = True) -> dict
         job = _JOBS.get(job_id)
         if not job or job.status != "done":
             raise HTTPException(status_code=404, detail="Completed job not found")
-        src = job.output_dir / f"fixed_master.{fmt}"
+        out_dir = job.output_dir
+        src = out_dir / f"fixed_master.{fmt}"
         orig_stem = Path(job.filename).stem
 
     if not src.exists():
@@ -277,14 +334,35 @@ def export_to_downloads(job_id: str, fmt: str, open_folder: bool = True) -> dict
     downloads = Path.home() / "Downloads"
     downloads.mkdir(parents=True, exist_ok=True)
 
-    dst = downloads / f"{orig_stem}_mixfix.{fmt}"
+    stem_gains = payload.stem_gains if payload else None
+    is_custom_stem_mix = bool(
+        stem_gains and any(abs(float(v) - 1.0) > 0.01 for v in stem_gains.values())
+    )
+    suffix_tag = "_mixfix_custom" if is_custom_stem_mix else "_mixfix"
+
+    dst = downloads / f"{orig_stem}{suffix_tag}.{fmt}"
     counter = 1
     while dst.exists():
-        dst = downloads / f"{orig_stem}_mixfix ({counter}).{fmt}"
+        dst = downloads / f"{orig_stem}{suffix_tag} ({counter}).{fmt}"
         counter += 1
 
-    shutil.copy2(str(src), str(dst))
+    if is_custom_stem_mix and stem_gains is not None:
+        loaded_stems: Dict[str, np.ndarray] = {}
+        sr = 44100
+        for name in STEM_NAMES:
+            sp = out_dir / "stems" / f"{name}.wav"
+            if sp.exists():
+                arr, sr = load_audio_file(sp)
+                loaded_stems[name] = arr
+        custom_audio = render_custom_stem_mix(loaded_stems, sr, stem_gains)
+        if fmt == "flac":
+            save_flac(dst, custom_audio, sr)
+        else:
+            save_wav(dst, custom_audio, sr)
+    else:
+        shutil.copy2(str(src), str(dst))
 
+    open_folder = payload.open_folder if payload else True
     if open_folder:
         try:
             if os.name == "nt":
@@ -294,4 +372,8 @@ def export_to_downloads(job_id: str, fmt: str, open_folder: bool = True) -> dict
         except Exception:
             pass
 
-    return {"saved_path": str(dst), "filename": dst.name}
+    return {
+        "saved_path": str(dst),
+        "filename": dst.name,
+        "custom_stem_mix": is_custom_stem_mix,
+    }
