@@ -2,13 +2,13 @@
 
 Fixes poorly mixed, noisy, or blurry tracks (including dense J-Rock / anime OP-ED "wall of sound" mixes) **100% locally on your own GPU/CPU** — zero cloud costs, lossless 24-bit FLAC support.
 
-## Full GPU Neural + Studio DSP Pipeline
-When installed with GPU support, MixFix runs a 4-stage local pipeline:
+## Full GPU Neural + Studio DSP Pipeline (v0.2)
+When installed with GPU support, MixFix runs a 5-stage local pipeline:
 1. **GPU Pass 1 — BS-RoFormer Vocal Split** (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`): Isolates ultra-clean vocals from the instrumental.
-2. **GPU Pass 2 — HTDemucs FT Instrument Split** (`htdemucs_ft.yaml`): Separates the clean instrumental into `drums`, `bass`, and `other` with zero vocal bleed.
-3. **GPU Pass 3 — Mel-Band RoFormer Neural De-Reverb / Un-Blur** (`dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt`): Strips smeared reverb/wash out of vocals & instruments (controlled by `De-Blur`).
-4. **Optional GPU Pass 4 — Apollo GAN Super-Resolution** ([JusperLee/Apollo](https://github.com/JusperLee/Apollo)): Reconstructs crisp waveforms and un-smears compressed/distorted audio (auto-detected if cloned to `~/.mixfix/Apollo` or `APOLLO_DIR`).
-5. **Deterministic Studio DSP Auto-Mix & Master**: LUFS vocal balancing, Trackspacer-style dynamic sidechain ducking, drum parallel compression + transient punch, 200–500 Hz mud cleanup, dynamic 3.5–8 kHz de-harshing & vocal de-essing, Mid-Side stereo widening, and `-14 LUFS` / `-1 dBTP` mastering.
+2. **GPU Pass 2 — HTDemucs 6-Stem Instrument Split** (`htdemucs_6s.yaml`): Separates the instrumental into **`drums`**, **`bass`**, **`guitar`**, **`piano`**, and **`other`** so harsh guitars can be tamed without dulling piano or strings.
+3. **GPU Pass 3 — Mel-Band RoFormer Neural De-Reverb / Un-Blur** (`dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt`): Strips smeared reverb/wash out of vocals, guitars & synths.
+4. **Optional GPU Pass 4 — 1-Click Apollo GAN Super-Resolution** ([JusperLee/Apollo](https://github.com/JusperLee/Apollo)): Click **⬇ Enable Apollo AI** in the top bar (no Git needed) to reconstruct crisp waveforms.
+5. **Reference-Track Tone Matching + Studio DSP**: Match your track's tonal balance to built-in studio curves (*Clean J-Pop/Anisong*, *Hi-Fi Studio*, *Warm Audiophile*) or **any reference song you upload**, then fine-tune with the **Live 6-Stem Mixer**, **Blind A/B Test**, **Playback Volume**, and **lossless 24-bit FLAC export**.
 
 ## Easiest Way to Run
 
