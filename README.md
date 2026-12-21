@@ -10,15 +10,17 @@ When installed with GPU support, MixFix runs a 4-stage local pipeline:
 4. **Optional GPU Pass 4 — Apollo GAN Super-Resolution** ([JusperLee/Apollo](https://github.com/JusperLee/Apollo)): Reconstructs crisp waveforms and un-smears compressed/distorted audio (auto-detected if cloned to `~/.mixfix/Apollo` or `APOLLO_DIR`).
 5. **Deterministic Studio DSP Auto-Mix & Master**: LUFS vocal balancing, Trackspacer-style dynamic sidechain ducking, drum parallel compression + transient punch, 200–500 Hz mud cleanup, dynamic 3.5–8 kHz de-harshing & vocal de-essing, Mid-Side stereo widening, and `-14 LUFS` / `-1 dBTP` mastering.
 
-## Easiest Way to Run (Zero Terminal Commands — Double-Click!)
+## Easiest Way to Run
 
 1. Click the green **Code → Download ZIP** button on GitHub and unzip the folder.
-2. Double-click the launcher for your OS:
-   - **Windows**: double-click **`start_windows.bat`**
+2. Launch MixFix:
+   - **Windows 11 (Smart App Control safe)**: Open the unzipped folder, type `cmd` in the address bar, press Enter, and run:
+     ```cmd
+     python run.py
+     ```
+   - **Windows (without Smart App Control)**: double-click **`start_windows.bat`**
    - **macOS / Linux**: double-click **`start_mac_linux.command`**
-3. On the first launch, it automatically sets up the environment, detects your GPU (NVIDIA CUDA / Apple Silicon / DirectML), installs the AI stem separator, and opens the **MixFix Desktop Studio window** (drag-and-drop FLAC/WAV/MP3, A/B player, live 4-stem sliders, 8 presets).
-
-*(Want a standalone `.exe` / `.app` without even installing Python? Go to **Actions → Build Standalone Executables → Run workflow** on GitHub to download a prebuilt zip.)*
+3. On first launch, it automatically sets up the environment, detects your GPU (NVIDIA CUDA / Apple Silicon / DirectML), installs the AI stem separator, and opens the **MixFix Desktop Studio window**.
 
 ---
 
